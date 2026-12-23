@@ -1,6 +1,7 @@
 (() => {
   const D = RelicData, M = RelicModel;
   const storageKey = 'relic-contract-prototype-v1';
+  const guideKey = 'relic-contract-usage-guide-v1';
   const demo = new URLSearchParams(location.search).has('demo');
   let s = M.initial();
   if (!demo) {
@@ -11,6 +12,11 @@
   }
   let page = 'dungeon', listDifficulty = M.difficulty(s.world), stack = [], labOpen = false;
   let serverMode = 'success', toastTimer, busy = false, tip = 0, listScroll = 0, dungeonScroll = 0;
+  let guideStep = 0;
+  if (!demo) {
+    try { if (localStorage.getItem(guideKey) === 'seen') guideStep = -1; }
+    catch (_) { /* The guide remains usable without local storage. */ }
+  }
   const byId = id => document.getElementById(id);
   const current = () => stack.at(-1);
   const icon = (file, classes = '') => '<img class="' + classes + '" src="assets/' + file + '" alt="">';
@@ -21,10 +27,72 @@
   const xbutton = () => button('×', 'close-modal', 'icon-button close', false, 'aria-label="닫기"');
   const costIcon = type => type === 'contract' ? contractIcon() : type === 'stamina'
     ? icon('stamina.webp', 'resource-image stamina')
-    : '<span class="resource-icon ' + type + '">' + ({ reserve: '◈', credits: '◉', xp: '✧', dust: '✦' }[type] || '') + '</span>';
+    : type === 'reserve' ? icon('reserve-stamina.webp', 'resource-image reserve')
+    : '<span class="resource-icon ' + type + '">' + ({ credits: '◉', xp: '✧', dust: '✦' }[type] || '') + '</span>';
   const setIcon = (set, action = 'set-info') => button(asset(set), action, 'set-icon', false, 'data-set="' + set.id + '" aria-label="' + set.name + ' 세트 효과" style="--set-color:' + set.color + '"');
   const stars = n => '<span class="stars rarity-' + n + '">' + '★'.repeat(n) + '</span>';
   const fmt = n => Number(n).toLocaleString('ko-KR');
+
+  const guideSteps = [
+    {
+      title: '주간 콘텐츠에서 계약서 받기',
+      text: '주간 콘텐츠의 점수 보상에서 계약서를 받을 수 있습니다. 처음 이용하는 시연 계정은 계약서 3개를 보유한 상태로 시작합니다.',
+      preview: () => '<div class="guide-preview-weekly"><span>주간 점수 보상 · 9,000점</span>' +
+        icon('contract.png', 'guide-contract-art') + '<strong>계약서 ×' + D.weeklyReward.quantity + '</strong><span class="guide-preview-button">계약서 받기</span></div>'
+    },
+    {
+      title: '추출할 유물 세트 선택하기',
+      text: '생존 인덱스의 침식된 터널에서 추출하기 버튼을 누르세요. 세트 목록에서 원하는 유물 세트를 직접 선택할 수 있습니다.',
+      preview: () => '<div class="guide-preview-banner">' + icon('contract.png') + '<strong>지정 유물 탐사 계약</strong><span class="guide-preview-button gold">추출하기</span></div>' +
+        '<div class="guide-preview-set">' + asset(D.sets[0]) + '<span>' + D.sets[0].name + '</span><span class="guide-preview-button light">추출</span></div>'
+    },
+    {
+      title: '횟수와 소모 자원 확인하기',
+      text: '추출 횟수를 조절한 뒤 확인을 누르면 선택한 세트의 유물을 얻습니다. 한 번 추출할 때 개척력 40과 계약서 1개를 사용하며, 기본 개척력이 부족하면 예비 개척력을 사용합니다.',
+      preview: () => '<div class="guide-preview-confirm"><span>추출 횟수</span><strong>1</strong><div class="guide-preview-track"><span>−</span><i></i><span>+</span><span>최대</span></div>' +
+        '<div class="guide-preview-costs">' + costIcon('stamina') + ' 40 ' + contractIcon() + ' 1</div><span class="guide-preview-button">확인</span></div>'
+    },
+    {
+      title: '획득 결과 확인하기',
+      text: '추출 결과에서 유물 부위와 옵션을 확인하고 잠금 설정을 할 수 있습니다. 자동 분해된 유물과 가방 공간이 부족해 우편으로 지급된 유물도 결과에서 확인할 수 있습니다.',
+      preview: () => '<div class="guide-preview-result"><strong>획득 아이템</strong><div>' +
+        ['머리', '손', '몸통'].map((part, i) => '<div class="guide-preview-item"><div>' + asset(D.sets[0]) + '</div>' + stars(i === 2 ? 4 : 5) + '<span>' + part + '</span></div>').join('') +
+        '</div><span class="guide-preview-button">닫기</span></div>'
+    },
+    {
+      title: '여러 상황을 테스트하기',
+      text: '우측 상단 테스트 도구에서 계약서 보유 수, 개척력, 가방 공간과 서버 응답 등을 설정해 보세요. 기능 개방이나 자원 부족 상황도 재현할 수 있습니다.',
+      preview: () => '<div class="guide-preview-lab"><strong>⚙ 테스트 도구</strong><div class="guide-preview-scenarios"><span>최초 획득 전</span><span>계약서 0개</span><span>가방 빈 칸 1개</span><span>개척력 부족</span></div><span class="guide-preview-note">상태 설정 · 예외 상황 확인</span></div>'
+    }
+  ];
+
+  function renderGuide() {
+    const active = guideStep >= 0;
+    const host = byId('onboarding');
+    ['app', 'overlays', 'lab'].forEach(id => { byId(id).inert = active; });
+    if (!active) {
+      host.innerHTML = '';
+      return;
+    }
+    const step = guideSteps[guideStep], last = guideStep === guideSteps.length - 1;
+    host.innerHTML = '<div class="usage-guide-overlay"><section class="usage-guide" role="dialog" aria-modal="true" aria-labelledby="usage-guide-title">' +
+      '<header class="usage-guide-header"><h2 id="usage-guide-title">프로토타입 이용 가이드</h2>' +
+      button('건너뛰기', 'guide-skip', 'guide-skip-button') + '</header><div class="usage-guide-progress" aria-label="' + (guideStep + 1) + ' / ' + guideSteps.length + '">' +
+      guideSteps.map((_, index) => '<span class="' + (index <= guideStep ? 'active' : '') + '"></span>').join('') +
+      '</div><div class="usage-guide-body"><div class="usage-guide-copy"><div class="usage-guide-count">' + (guideStep + 1) + ' / ' + guideSteps.length + '</div><h3>' + step.title + '</h3><p>' + step.text + '</p></div>' +
+      '<div class="usage-guide-preview" aria-label="화면 예시"><span class="guide-preview-label">화면 예시</span>' + step.preview() + '</div></div><footer class="usage-guide-footer">' +
+      button('이전', 'guide-previous', 'outline', guideStep === 0) +
+      button(last ? '시작하기' : '다음', last ? 'guide-finish' : 'guide-next', 'primary') + '</footer></section></div>';
+  }
+
+  function finishGuide() {
+    guideStep = -1;
+    if (!demo) {
+      try { localStorage.setItem(guideKey, 'seen'); } catch (_) { /* Session dismissal remains active. */ }
+    }
+    renderGuide();
+    maybeTip();
+  }
 
   function save() {
     if (!demo) {
@@ -66,7 +134,7 @@
     maybeTip();
   }
   function maybeTip() {
-    if (!s.unlocked || stack.length || tip || busy) return;
+    if (!s.unlocked || stack.length || tip || busy || guideStep >= 0) return;
     if (page === 'dungeon' && !s.tips[1]) tip = 2;
     else if (page === 'weekly' && !s.tips[0] && !s.tips[1]) tip = 1;
     if (tip) renderOverlay();
@@ -74,10 +142,11 @@
   function topBar() {
     return '<header class="topbar"><div class="brand"><div class="brand-symbol">✧</div><div><div class="brand-sub">콘텐츠 안내</div><div class="brand-label">' + (page === 'weekly' ? '주간 콘텐츠' : '생존 인덱스') + '</div></div></div>' +
       '<div class="resources">' +
+      '<div class="resource reserve-status" aria-label="예비 개척력 ' + fmt(s.reserve) + '" title="예비 개척력">' + costIcon('reserve') + '<span>' + fmt(s.reserve) + '</span></div>' +
       button(costIcon('stamina') + '<span>' + fmt(s.stamina) + ' <small>/ 300</small></span>', 'replenish-top', 'resource', false, 'aria-label="스태미나 보충"') +
-      '<div class="resource reserve-status">' + costIcon('reserve') + '<span>' + fmt(s.reserve) + '</span></div>' +
       button(contractIcon() + '<span>' + s.contracts + ' <small>/ ' + s.config.MaxHold + '</small></span>', 'contract-info', 'resource contract-status') +
       '</div><div class="top-actions">' + button('가방 <b>' + M.freeSlots(s) + '</b>', 'inventory', 'quiet') + button('우편함' + (s.mail.length ? '<i class="red-dot"></i>' : ''), 'mail', 'quiet') +
+      button('ⓘ 가이드', 'guide-open', 'guide-open-button', false, 'aria-label="이용 가이드 다시 보기"') +
       button('⚙ <span>테스트 도구</span>', 'lab-toggle', 'lab-button', false, 'aria-label="테스트 도구"') + '</div></header>';
   }
 
@@ -287,7 +356,7 @@
       '<footer class="app-footer"><span>지정 유물 탐사 계약 · UI 프로토타입</span><span>' + (demo ? '독립 시연 모드' : '로컬 저장') + ' · ' + (s.event ? '2배 이벤트 진행 중' : '균형 레벨 ' + s.world) + '</span></footer>';
     if (byId('set-scroll')) byId('set-scroll').scrollTop = listScroll;
     if (byId('dungeon-scroll')) byId('dungeon-scroll').scrollTop = dungeonScroll;
-    renderOverlay(); renderLab();
+    renderOverlay(); renderLab(); renderGuide();
   }
   function updateLab() {
     const n = M.clone(s), values = {};
@@ -327,6 +396,11 @@
   }
 
   const actions = {
+    'guide-open': () => { guideStep = 0; renderGuide(); },
+    'guide-next': () => { if (guideStep < guideSteps.length - 1) { guideStep++; renderGuide(); } },
+    'guide-previous': () => { if (guideStep > 0) { guideStep--; renderGuide(); } },
+    'guide-skip': finishGuide,
+    'guide-finish': finishGuide,
     weekly: () => go('weekly'),
     dungeon: () => go('dungeon'),
     'open-list': () => go('sets'),
@@ -382,6 +456,7 @@
     const target = e.target.closest('[data-action]');
     if (!target || target.disabled || busy) return;
     const action = target.dataset.action;
+    if (guideStep >= 0 && !action.startsWith('guide-')) return;
     if (actions[action]) actions[action](target);
   });
   document.addEventListener('input', e => {
@@ -402,7 +477,8 @@
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
-      if (tip) actions['dismiss-tip']();
+      if (guideStep >= 0) finishGuide();
+      else if (tip) actions['dismiss-tip']();
       else if (stack.length) closeModal();
       else if (labOpen) actions['lab-toggle']();
       else if (page === 'sets') go('dungeon');
