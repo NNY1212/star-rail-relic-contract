@@ -13,6 +13,10 @@
   let page = 'dungeon', listDifficulty = M.difficulty(s.world), stack = [], labOpen = false;
   let serverMode = 'success', toastTimer, busy = false, tip = 0, listScroll = 0, dungeonScroll = 0;
   let guideStep = -1, guideSession = null, firstGuideVisit = true;
+  let renderedGuideStep = -1, renderedGuideTarget = null;
+  let guideFrame = 0, guideGeometry = '';
+  const modalKeys = new WeakMap();
+  let nextModalKey = 0;
   if (!demo) {
     try { if (localStorage.getItem(guideKey) === 'seen') firstGuideVisit = false; }
     catch (_) { /* The guide remains usable without local storage. */ }
@@ -32,6 +36,52 @@
   const setIcon = (set, action = 'set-info') => button(asset(set), action, 'set-icon', false, 'data-set="' + set.id + '" aria-label="' + set.name + ' 세트 효과" style="--set-color:' + set.color + '"');
   const stars = n => '<span class="stars rarity-' + n + '">' + '★'.repeat(n) + '</span>';
   const fmt = n => Number(n).toLocaleString('ko-KR');
+
+  // Keep mounted controls and images in place when their markup is unchanged.
+  // Replace only nodes whose type or explicit identity has changed.
+  function sameNode(current, next) {
+    if (current.nodeType !== next.nodeType) return false;
+    if (current.nodeType !== Node.ELEMENT_NODE) return true;
+    return current.tagName === next.tagName &&
+      current.getAttribute('data-render-key') === next.getAttribute('data-render-key');
+  }
+  function patchNode(current, next) {
+    if (current.nodeType !== Node.ELEMENT_NODE) {
+      if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
+      return;
+    }
+    for (const attr of Array.from(current.attributes)) {
+      if (!next.hasAttribute(attr.name)) current.removeAttribute(attr.name);
+    }
+    for (const attr of next.attributes) {
+      if (current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
+    }
+    patchChildren(current, next);
+    if (current instanceof HTMLInputElement) {
+      if (current.value !== next.value) current.value = next.value;
+      if (current.checked !== next.checked) current.checked = next.checked;
+    }
+    if (current instanceof HTMLSelectElement && current.value !== next.value) current.value = next.value;
+  }
+  function patchChildren(parent, nextParent) {
+    const wanted = Array.from(nextParent.childNodes);
+    for (let i = 0; i < wanted.length; i++) {
+      const current = parent.childNodes[i], next = wanted[i];
+      if (!current) parent.appendChild(next.cloneNode(true));
+      else if (!sameNode(current, next)) current.replaceWith(next.cloneNode(true));
+      else patchNode(current, next);
+    }
+    while (parent.childNodes.length > wanted.length) parent.lastChild.remove();
+  }
+  function patchMarkup(container, markup) {
+    const template = document.createElement('template');
+    template.innerHTML = markup;
+    patchChildren(container, template.content);
+  }
+  function modalKey(modal) {
+    if (!modalKeys.has(modal)) modalKeys.set(modal, ++nextModalKey);
+    return 'modal-' + modalKeys.get(modal);
+  }
 
   const guideSteps = [
     { title:'주간 콘텐츠 열기', text:'주간 콘텐츠 탭을 눌러 계약서를 받을 수 있는 점수 보상을 확인해 보세요. 실습용 계정에서 진행합니다.', selector:'.guide-tabs [data-action="weekly"]', action:'weekly' },
@@ -59,6 +109,9 @@
     const box = coach.querySelector('.coach-card');
     const spotlight = coach.querySelector('.coach-spotlight');
     const rect = target.getBoundingClientRect(), width = window.innerWidth, height = window.innerHeight;
+    const geometry = [guideStep,rect.left,rect.top,rect.right,rect.bottom,width,height,box.offsetWidth,box.offsetHeight].join('|');
+    if (geometry === guideGeometry) return;
+    guideGeometry = geometry;
     const pad = 6, x = Math.max(0, rect.left - pad), y = Math.max(0, rect.top - pad);
     const right = Math.min(width, rect.right + pad), bottom = Math.min(height, rect.bottom + pad);
     const regions = [[0,0,width,y], [0,bottom,width,height-bottom], [0,y,x,bottom-y], [right,y,width-right,bottom-y]];
@@ -79,26 +132,51 @@
     } else top = y >= height/2 ? 10 : Math.max(10,height-boxHeight-10);
     Object.assign(box.style,{left:left+'px',top:top+'px'});
   }
+  function followGuidePosition() {
+    if (!guideSession) { guideFrame = 0; return; }
+    positionGuide();
+    guideFrame = requestAnimationFrame(followGuidePosition);
+  }
   function renderGuide() {
     const host = byId('onboarding');
     if (!guideSession || guideStep < 0 || busy) {
-      host.innerHTML = '';
+      if (host.firstChild) host.replaceChildren();
+      renderedGuideStep = -1;
+      renderedGuideTarget = null;
+      guideGeometry = '';
       return;
     }
     const step = guideSteps[guideStep], target = guideTarget();
     if (!target) {
-      host.innerHTML = '<div class="guide-coach coach-fallback"><div class="coach-full-mask"></div><section class="coach-card" role="dialog" aria-modal="true"><h3>이용 안내</h3><p>현재 단계의 조작 대상을 찾을 수 없습니다.</p><div class="coach-actions">' +
-        button('건너뛰기','guide-skip','guide-skip-button') + button('다시 시작','guide-restart','primary') + '</div></section></div>';
+      if (!host.querySelector('.coach-fallback')) {
+        host.innerHTML = '<div class="guide-coach coach-fallback"><div class="coach-full-mask"></div><section class="coach-card" role="dialog" aria-modal="true"><h3>이용 안내</h3><p>현재 단계의 조작 대상을 찾을 수 없습니다.</p><div class="coach-actions">' +
+          button('건너뛰기','guide-skip','guide-skip-button') + button('다시 시작','guide-restart','primary') + '</div></section></div>';
+      }
+      renderedGuideStep = -1;
+      renderedGuideTarget = null;
+      guideGeometry = '';
       return;
     }
-    target.scrollIntoView({block:'nearest',inline:'nearest'});
-    host.innerHTML = '<div class="guide-coach">' + '<div class="coach-mask"></div>'.repeat(4) + '<div class="coach-spotlight"></div>' +
-      '<section class="coach-card" role="dialog" aria-label="프로토타입 이용 가이드">' +
+    if (!host.querySelector('.guide-coach:not(.coach-fallback)')) {
+      host.innerHTML = '<div class="guide-coach">' + '<div class="coach-mask"></div>'.repeat(4) + '<div class="coach-spotlight"></div>' +
+        '<section class="coach-card" role="dialog" aria-label="프로토타입 이용 가이드"></section></div>';
+      renderedGuideStep = -1;
+      guideGeometry = '';
+    }
+    if (renderedGuideStep === guideStep && renderedGuideTarget === target) {
+      positionGuide();
+      return;
+    }
+    if (renderedGuideTarget !== target) target.scrollIntoView({block:'nearest',inline:'nearest'});
+    patchMarkup(host.querySelector('.coach-card'),
       '<div class="coach-header"><span>이용 가이드 ' + (guideStep + 1) + ' / ' + guideSteps.length + '</span>' + button('건너뛰기','guide-skip','guide-skip-button') +
       '</div><h3>' + step.title + '</h3><p>' + step.text + '</p>' +
-      (step.action ? '<div class="coach-hint">강조된 버튼을 눌러 진행하세요.</div>' : '<div class="coach-actions">' + button('가이드 완료','guide-finish','primary') + '</div>') + '</section></div>';
+      (step.action ? '<div class="coach-hint">강조된 버튼을 눌러 진행하세요.</div>' : '<div class="coach-actions">' + button('가이드 완료','guide-finish','primary') + '</div>'));
+    renderedGuideStep = guideStep;
+    renderedGuideTarget = target;
+    guideGeometry = '';
     positionGuide();
-    if (step.action) target.focus({preventScroll:true});
+    if (step.action && document.activeElement !== target) target.focus({preventScroll:true});
   }
   function resetGuide() {
     clearTimeout(toastTimer);
@@ -114,6 +192,7 @@
       listScroll:byId('set-scroll')?.scrollTop ?? listScroll,
       dungeonScroll:byId('dungeon-scroll')?.scrollTop ?? dungeonScroll, serverMode};
     resetGuide();
+    if (!guideFrame) guideFrame = requestAnimationFrame(followGuidePosition);
   }
   function finishGuide() {
     if (!guideSession) return;
@@ -121,6 +200,8 @@
     s=saved.state; page=saved.page; stack=saved.stack; labOpen=saved.labOpen; tip=saved.tip;
     listDifficulty=saved.listDifficulty; listScroll=saved.listScroll; dungeonScroll=saved.dungeonScroll; serverMode=saved.serverMode;
     guideStep=-1; guideSession=null;
+    if (guideFrame) cancelAnimationFrame(guideFrame);
+    guideFrame = 0;
     if (!demo) {
       try { localStorage.setItem(guideKey, 'seen'); } catch (_) { /* Session dismissal remains active. */ }
     }
@@ -353,9 +434,9 @@
       inventory: () => inventoryContent(false), mail: () => inventoryContent(true),
       contract: contractInfoContent, message: messageContent, replenish: replenishContent, dismantle: dismantleContent
     };
-    byId('overlays').innerHTML = stack.map((m, index) => '<div class="overlay ' + (index === stack.length - 1 ? 'top-overlay' : 'under-overlay') + '" style="--depth:' + index + '"><section class="modal modal-' + m.type + '" role="dialog" aria-modal="' + (index === stack.length - 1) + '">' + contents[m.type](m) + '</section></div>').join('') +
-      (tip && !stack.length ? '<div class="tutorial-overlay" data-action="dismiss-tip"><div class="tutorial-box tip-' + tip + '"><span class="tutorial-tag">안내</span><p>' + (tip === 1 ? '새로운 아이템 ‘계약서’를 획득했습니다. 장비 던전 탭으로 이동해 보세요.' : '계약서로 원하는 세트의 장비를 바로 받을 수 있습니다.') + '</p><small>화면을 터치해 계속</small></div></div>' : '') +
-      (busy ? '<div class="loading-overlay"><div class="spinner"></div><span>추출 중…</span></div>' : '');
+    patchMarkup(byId('overlays'), stack.map((m, index) => '<div data-render-key="' + modalKey(m) + '" class="overlay ' + (index === stack.length - 1 ? 'top-overlay' : 'under-overlay') + '" style="--depth:' + index + '"><section class="modal modal-' + m.type + '" role="dialog" aria-modal="' + (index === stack.length - 1) + '">' + contents[m.type](m) + '</section></div>').join('') +
+      (tip && !stack.length ? '<div data-render-key="first-use-tip" class="tutorial-overlay" data-action="dismiss-tip"><div class="tutorial-box tip-' + tip + '"><span class="tutorial-tag">안내</span><p>' + (tip === 1 ? '새로운 아이템 ‘계약서’를 획득했습니다. 장비 던전 탭으로 이동해 보세요.' : '계약서로 원하는 세트의 장비를 바로 받을 수 있습니다.') + '</p><small>화면을 터치해 계속</small></div></div>' : '') +
+      (busy ? '<div data-render-key="loading" class="loading-overlay"><div class="spinner"></div><span>추출 중…</span></div>' : ''));
     if (byId('result-scroll')) byId('result-scroll').scrollTop = previous;
   }
   const presetNames = {
@@ -369,10 +450,10 @@
   }
   function renderLab() {
     if (!labOpen) {
-      byId('lab').innerHTML = '';
+      if (byId('lab').firstChild) byId('lab').replaceChildren();
       return;
     }
-    byId('lab').innerHTML = '<aside class="lab-panel"><div class="lab-heading"><div><h2>테스트 도구</h2><p>시연용 계정과 서버 응답 제어</p></div>' + button('×', 'lab-toggle', 'icon-button') + '</div><div class="lab-scroll"><h3>빠른 시나리오</h3><div class="preset-grid">' +
+    patchMarkup(byId('lab'), '<aside class="lab-panel"><div class="lab-heading"><div><h2>테스트 도구</h2><p>시연용 계정과 서버 응답 제어</p></div>' + button('×', 'lab-toggle', 'icon-button') + '</div><div class="lab-scroll"><h3>빠른 시나리오</h3><div class="preset-grid">' +
       Object.entries(presetNames).map(([key, name]) => button(name, 'preset', 'preset', false, 'data-preset="' + key + '"')).join('') +
       '</div><h3>상태 직접 설정</h3><div class="lab-fields">' + labField('계약서', 'contracts', s.contracts, 0, 999) + labField('균형 레벨', 'world', s.world, 1, 6) +
       labField('스태미나', 'stamina', s.stamina, 0, 300) + labField('예비분', 'reserve', s.reserve, 0, 9999) + labField('가방 최대 칸', 'capacity', s.capacity, 1, 9999) +
@@ -381,13 +462,13 @@
       button('상태 적용', 'apply-lab', 'primary full') + '<div class="action-row compact-row">' + button('다음 주', 'new-week', 'outline') + button('튜토리얼 초기화', 'reset-tips', 'outline') + '</div>' +
       '<h3>다음 추출 응답</h3><select id="server-mode">' + [['success','성공'],['reject','서버 확인 실패'],['disconnect-before','확정 전 연결 끊김'],['disconnect-after','확정 후 연결 끊김']].map(([v,n]) => '<option value="' + v + '" ' + (serverMode === v ? 'selected' : '') + '>' + n + '</option>').join('') + '</select>' +
       '<h3>판정 및 지급 기록</h3><div class="lab-summary">현재 난이도 ' + D.roman[M.difficulty(s.world)] + (page === 'sets' ? ' · 목록 고정 ' + D.roman[listDifficulty] : '') + '<br>가방 빈 칸 ' + M.freeSlots(s) + ' · 우편 ' + s.mail.length + ' · 분해 재화 ' + s.dust + '<br>2배 잔여 ' + s.doubleRemaining + '회 · 재화 ' + fmt(s.credits) + '</div>' +
-      '<div class="logs">' + (s.log.length ? s.log.map(l => '<p><time>' + l.time + '</time> ' + l.text + '</p>').join('') : '<p>기록 없음</p>') + '</div><p class="lab-note">던전, 옵션·드롭 확률, 추천 역할 및 보충은 시연용 표본입니다. 초기화는 이 프로토타입의 계정만 변경합니다.</p></div></aside>';
+      '<div class="logs">' + (s.log.length ? s.log.map(l => '<p><time>' + l.time + '</time> ' + l.text + '</p>').join('') : '<p>기록 없음</p>') + '</div><p class="lab-note">던전, 옵션·드롭 확률, 추천 역할 및 보충은 시연용 표본입니다. 초기화는 이 프로토타입의 계정만 변경합니다.</p></div></aside>');
   }
   function render(rememberScroll = true) {
     if (rememberScroll && byId('set-scroll')) listScroll = byId('set-scroll').scrollTop;
     if (rememberScroll && byId('dungeon-scroll')) dungeonScroll = byId('dungeon-scroll').scrollTop;
-    byId('app').innerHTML = topBar() + (page === 'weekly' ? weeklyView() : page === 'sets' ? listView() : dungeonView()) +
-      '<footer class="app-footer"><span>지정 유물 탐사 계약 · UI 프로토타입</span><span>' + (demo ? '독립 시연 모드' : '로컬 저장') + ' · ' + (s.event ? '2배 이벤트 진행 중' : '균형 레벨 ' + s.world) + '</span></footer>';
+    patchMarkup(byId('app'), topBar() + (page === 'weekly' ? weeklyView() : page === 'sets' ? listView() : dungeonView()) +
+      '<footer class="app-footer"><span>지정 유물 탐사 계약 · UI 프로토타입</span><span>' + (demo ? '독립 시연 모드' : '로컬 저장') + ' · ' + (s.event ? '2배 이벤트 진행 중' : '균형 레벨 ' + s.world) + '</span></footer>');
     if (byId('set-scroll')) byId('set-scroll').scrollTop = listScroll;
     if (byId('dungeon-scroll')) byId('dungeon-scroll').scrollTop = dungeonScroll;
     renderOverlay(); renderLab(); renderGuide();
@@ -514,7 +595,7 @@
       parent.querySelector('[data-action="minus"]').disabled = m.count === 1;
       parent.querySelector('[data-action="plus"]').disabled = m.count >= M.limit(s);
       parent.querySelector('[data-action="maximum"]').disabled = m.count >= M.limit(s);
-      parent.querySelector('.costs').innerHTML = '<span>소모</span><div class="' + (cost.sufficient ? '' : 'insufficient') + '">' + costIcon('stamina') + cost.stamina + '</div>' + (cost.reserve ? '<div class="' + (cost.sufficient ? '' : 'insufficient') + '">' + costIcon('reserve') + cost.reserve + '</div>' : '') + '<div>' + contractIcon() + cost.contracts + '</div>';
+      patchMarkup(parent.querySelector('.costs'), '<span>소모</span><div class="' + (cost.sufficient ? '' : 'insufficient') + '">' + costIcon('stamina') + cost.stamina + '</div>' + (cost.reserve ? '<div class="' + (cost.sufficient ? '' : 'insufficient') + '">' + costIcon('reserve') + cost.reserve + '</div>' : '') + '<div>' + contractIcon() + cost.contracts + '</div>');
     }
     if (e.target.name === 'auto') { current().auto = Number(e.target.value); renderOverlay(); }
     if (e.target.id === 'server-mode') serverMode = e.target.value;

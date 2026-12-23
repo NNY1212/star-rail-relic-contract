@@ -153,8 +153,6 @@ small {font-size:12px;font-weight:400}
 .person-icon {font-size:27px}
 .overlay {position:fixed;z-index:calc(20 + var(--depth));inset:0;display:flex;align-items:center;justify-content:center;padding:20px;background:#050a15ae;backdrop-filter:blur(3px)}
 .under-overlay {pointer-events:none}
-.top-overlay {animation:appear .12s ease-out}
-@keyframes appear {from{opacity:0}to{opacity:1}}
 .modal {background:linear-gradient(135deg,#edece8,#e4e7e9);color:var(--paper-ink);width:min(610px,100%);max-height:min(840px,90dvh);overflow:hidden;display:flex;flex-direction:column;border:1px solid #f7f4ec;border-radius:10px 4px 10px 4px;box-shadow:0 14px 85px #02050dbb,inset 0 0 0 3px #8b98ac15}
 .modal-title {display:flex;align-items:center;justify-content:space-between;flex-shrink:0;min-height:64px;padding:17px 22px;border-bottom:1px solid #bfc6d0;gap:15px;background:#f3f1ec}
 .modal-title h2 {font-weight:800;font-size:23px}
